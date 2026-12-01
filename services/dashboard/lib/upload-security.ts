@@ -20,6 +20,16 @@ function normalizeLineEndings(value: string): string {
     return `${value || ''}`.replace(/\r\n?/g, '\n');
 }
 
+/**
+ * Remove unpaired UTF-16 surrogates. A half emoji (for example the low half of
+ * U+1F336 left behind when a redline preview slices text mid-character) is not
+ * encodable as UTF-8, and the Python DOCX generator crashes on it with
+ * "surrogates not allowed". Well-formed pairs are kept.
+ */
+export function stripLoneSurrogates(value: string): string {
+    return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+}
+
 export function sanitizePlainTextInput(
     value: unknown,
     options?: { multiline?: boolean; maxLength?: number; trim?: boolean }
@@ -32,11 +42,12 @@ export function sanitizePlainTextInput(
         .replace(multiline ? /[^\S\n\t]+/g : /\s+/g, ' ')
         .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
         .slice(0, maxLength);
-    return trim ? normalized.trim() : normalized;
+    const wellFormed = stripLoneSurrogates(normalized);
+    return trim ? wellFormed.trim() : wellFormed;
 }
 
 export function sanitizeRichTextHtml(value: unknown, maxLength = MAX_HTML_FIELD_LENGTH): string {
-    let html = normalizeLineEndings(`${value ?? ''}`).replace(/\u0000/g, '').slice(0, maxLength);
+    let html = stripLoneSurrogates(normalizeLineEndings(`${value ?? ''}`).replace(/\u0000/g, '').slice(0, maxLength));
     html = html.replace(/<\s*(script|style|iframe|object|embed|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '');
     html = html.replace(/<\s*(script|style|iframe|object|embed|link|meta)[^>]*\/?\s*>/gi, '');
     html = html.replace(/\son[a-z]+\s*=\s*(['"]).*?\1/gi, '');
