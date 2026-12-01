@@ -72,8 +72,11 @@ describe('dashboard form modification source chooser', () => {
         expect(template).toContain('unapprovedEditorHtml = revisionComparison.editorHtml || \'\';');
         expect(template).toContain('displayReviewedContent(unapprovedEditorHtml || \'<p><br></p>\');');
         expect(template).toContain('renderPersistentPreview(unapprovedDiffBaseline, baseApprovedMenuContent);');
-        expect(template).toContain('annotationMap: {},');
-        expect(template).toContain('includeExistingAnnotations: false,');
+        // The persistent preview renders through the shared live-redline-preview
+        // module, which never passes imported annotations (the canonical original
+        // above already resolved them).
+        expect(template).toContain('window.MenuLiveRedlinePreview.createLiveRedlinePreview({');
+        expect(template).toContain('getBaseline: () => ({ text: getPersistentDiffBase(), html: getPersistentBaselineHtml() }),');
         expect(template).not.toContain('displayReviewedContent(unapprovedBaseHtml);');
         expect(template).not.toContain('buildAnnotationMapFromDOM(unapprovedPreviewProbe);');
         expect(template).not.toContain('span.contentEditable = \'false\';');
@@ -378,7 +381,8 @@ describe('dashboard form modification source chooser', () => {
         expect(template).toContain('function shouldClearProjectedDishContinuationBold(line)');
         expect(template).toContain('quill.formatText(line.start, line.text.length, { bold: false });');
         expect(template).toContain('quill.formatText(range.start, range.end - range.start, { bold: true });');
-        expect(template).toContain('revisedHtml: revisedHtml ? stripAiReviewTransientFormatting(revisedHtml) : \'\',');
+        expect(template).toContain('cleanRevisedHtml: stripAiReviewTransientFormatting,');
+        expect(template).toContain('revisedHtml: revisedHtml || \'\',');
     });
 
     test('computes heading and dish-name bold ranges from the live Quill text', () => {

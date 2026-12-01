@@ -16,6 +16,7 @@
     <script src="/js/rich-text-editor.js?v=20260918-safari-selection"></script>
     <script src="/js/diff-core.js"></script>
     <script src="/js/redline-preview.js?v=20260613-extract-leading-trim"></script>
+    <script src="/js/live-redline-preview.js?v=20261201-shared-live-preview"></script>
     <script src="/js/form-stage.js?v=20260616-reorder-highlights"></script>
     <script src="/js/form-submit-diagnostics.js?v=20260923"></script>
     <style>
@@ -2840,7 +2841,7 @@
         let unapprovedOriginalHtml = '';
         let unapprovedEditorHtml = '';
         let unapprovedAnnotationMap = {};
-        let persistentPreviewUpdateTimer = null;
+        let persistentLivePreview = null;
         let aiCheckHasRun = false;
         let aiCheckCompletedCount = 0;
         let lastAiCheckedMenuText = '';
@@ -7362,20 +7363,10 @@
             return (text || '').replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n').trim();
         }
 
+        // Shared with the approval editor: drops AI review background highlights
+        // while keeping real redline markup and inline formatting.
         function stripAiReviewTransientFormatting(html) {
-            if (!html || !document || !document.createElement) return html || '';
-            const wrap = document.createElement('div');
-            wrap.innerHTML = html;
-            wrap.querySelectorAll('span[style]').forEach((span) => {
-                const style = (span.getAttribute('style') || '').toLowerCase();
-                if (!style.includes('background')) return;
-                const fragment = document.createDocumentFragment();
-                while (span.firstChild) {
-                    fragment.appendChild(span.firstChild);
-                }
-                span.replaceWith(fragment);
-            });
-            return wrap.innerHTML;
+            return redlinePreview.stripTransientReviewHighlights(html || '');
         }
 
         function getCurrentRichMenuHtmlForText(text) {
@@ -8929,13 +8920,11 @@
                 markAiCheckStale();
             }
             renderAllergenLegend();
-            clearTimeout(persistentPreviewUpdateTimer);
-            persistentPreviewUpdateTimer = setTimeout(() => {
-                const diffBase = (unapprovedMode && unapprovedDiffBaseline)
-                    ? unapprovedDiffBaseline
-                    : (baseApprovedMenuContent || (aiCheckResults?.originalMenu || ''));
-                renderPersistentPreview(diffBase, currentText, reviewedArea.innerHTML || '');
-            }, 120);
+            if (submissionMode !== 'modification') {
+                renderPersistentPreview('', '');
+                return;
+            }
+            getPersistentLivePreview().schedule();
         }
 
         /**
@@ -8965,28 +8954,34 @@
             return redlinePreview.wrapWithExistingAnnotation(token, charOffset, annotationMap);
         }
 
-        function renderPersistentPreview(baseText, revisedText, revisedHtml) {
-            const previewSection = document.getElementById('persistentPreviewSection');
-            const previewBody = document.getElementById('persistentPreviewBody');
+        function getPersistentDiffBase() {
+            return (unapprovedMode && unapprovedDiffBaseline)
+                ? unapprovedDiffBaseline
+                : (baseApprovedMenuContent || (aiCheckResults?.originalMenu || ''));
+        }
 
-            if (submissionMode !== 'modification') {
-                previewSection.classList.remove('show');
-                previewBody.innerHTML = '';
-                syncStep2EditorWorkboxAlignment();
-                return;
-            }
-
-            previewSection.classList.add('show');
-            const baselineHtml = unapprovedMode
+        function getPersistentBaselineHtml() {
+            return unapprovedMode
                 ? (unapprovedOriginalHtml || '')
                 : (baseApprovedMenuContentHtml || '');
-            const rendered = redlinePreview.renderPersistentPreview(baseText, revisedText, {
-                annotationMap: {},
-                includeExistingAnnotations: false,
-                baselineHtml,
-                revisedHtml: revisedHtml ? stripAiReviewTransientFormatting(revisedHtml) : '',
-            });
+        }
 
+        function hidePersistentPreview() {
+            const previewSection = document.getElementById('persistentPreviewSection');
+            const previewBody = document.getElementById('persistentPreviewBody');
+            previewSection.classList.remove('show');
+            previewBody.innerHTML = '';
+            syncStep2EditorWorkboxAlignment();
+        }
+
+        function applyPersistentPreview(rendered) {
+            if (submissionMode !== 'modification') {
+                hidePersistentPreview();
+                return;
+            }
+            const previewSection = document.getElementById('persistentPreviewSection');
+            const previewBody = document.getElementById('persistentPreviewBody');
+            previewSection.classList.add('show');
             persistentDiffSummary = {
                 insertions: rendered.insertions,
                 deletions: rendered.deletions,
@@ -8994,6 +8989,42 @@
             previewBody.innerHTML = rendered.html;
             updatePreviewToggleLabel();
             syncStep2EditorWorkboxAlignment();
+        }
+
+        // The live preview pipeline (debounce, latest-render-wins, always sending
+        // the editor HTML, stripping AI highlights) is shared with the approval
+        // editor via public/js/live-redline-preview.js.
+        function getPersistentLivePreview() {
+            if (persistentLivePreview) return persistentLivePreview;
+            persistentLivePreview = window.MenuLiveRedlinePreview.createLiveRedlinePreview({
+                getBaseline: () => ({ text: getPersistentDiffBase(), html: getPersistentBaselineHtml() }),
+                getRevised: () => {
+                    const reviewedArea = document.getElementById('reviewedContentArea');
+                    return {
+                        text: extractCleanTextFromReviewedArea(reviewedArea),
+                        html: reviewedArea.innerHTML || '',
+                    };
+                },
+                cleanRevisedHtml: stripAiReviewTransientFormatting,
+                debounceMs: 120,
+                onRendered: applyPersistentPreview,
+                onError: (error) => console.warn('Live redline preview failed:', error && error.message),
+            });
+            return persistentLivePreview;
+        }
+
+        function renderPersistentPreview(baseText, revisedText, revisedHtml) {
+            if (submissionMode !== 'modification') {
+                if (persistentLivePreview) persistentLivePreview.cancel();
+                hidePersistentPreview();
+                return;
+            }
+            getPersistentLivePreview().renderNow({
+                baseText,
+                baseHtml: getPersistentBaselineHtml(),
+                revisedText,
+                revisedHtml: revisedHtml || '',
+            });
         }
 
         function recalculateHighlights() {
