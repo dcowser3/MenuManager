@@ -593,7 +593,10 @@
 
                 const data = await response.json();
                 if (!response.ok) {
-                    throw new Error(data.error || 'Failed to submit approval');
+                    // Show the server's reason too, so a failure explains itself instead of
+                    // only saying "Failed to submit browser approval".
+                    const reason = data.error || 'Failed to submit approval';
+                    throw new Error(data.details ? `${reason} (${data.details})` : reason);
                 }
 
                 const targetSubmissionId = (data && data.submissionId) || settings.submissionId;

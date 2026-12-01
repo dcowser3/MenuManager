@@ -358,6 +358,25 @@ def populate_template(template_path: str, form_data: dict, output_path: str):
     print("✓ Document generated successfully")
 
 
+_LONE_SURROGATE_RE = re.compile('[\ud800-\udfff]')
+
+
+def strip_lone_surrogates(value):
+    """Recursively drop unpaired UTF-16 surrogates from loaded JSON.
+
+    json.load turns valid "\\ud83c\\udf36" pairs into one code point, so any
+    surrogate left in a str is a half character. lxml cannot encode it and the
+    whole document save fails with "surrogates not allowed".
+    """
+    if isinstance(value, str):
+        return _LONE_SURROGATE_RE.sub('', value)
+    if isinstance(value, list):
+        return [strip_lone_surrogates(item) for item in value]
+    if isinstance(value, dict):
+        return {key: strip_lone_surrogates(item) for key, item in value.items()}
+    return value
+
+
 def main():
     if len(sys.argv) != 4:
         print("Usage: python generate_from_form.py <template_path> <form_data_json> <output_path>")
@@ -369,8 +388,8 @@ def main():
 
     # Load form data
     try:
-        with open(form_data_path, 'r') as f:
-            form_data = json.load(f)
+        with open(form_data_path, 'r', encoding='utf-8') as f:
+            form_data = strip_lone_surrogates(json.load(f))
         print(f"Loaded form data: {list(form_data.keys())}")
     except Exception as e:
         print(f"ERROR: Could not load form data from {form_data_path}: {e}")

@@ -74,3 +74,19 @@ describe('sanitizePlainTextInput', () => {
         expect(sanitizePlainTextInput(' Chef\u0000 Name \n', { multiline: true })).toBe('Chef Name');
     });
 });
+
+describe('lone surrogate stripping', () => {
+    const LOW_HALF_OF_CHILI = '\uDF36';
+
+    test('rich text drops a half emoji left in a preserved redline span but keeps whole emoji', () => {
+        const html = `<p>SLEEPING DRAGON 75 <span class="persistent-del">${LOW_HALF_OF_CHILI}</span><span class="persistent-ins">🌶</span></p>`;
+        expect(sanitizeRichTextHtml(html)).toBe(
+            '<p>SLEEPING DRAGON 75 <span class="persistent-del"></span><span class="persistent-ins">🌶</span></p>'
+        );
+    });
+
+    test('plain text drops unpaired high and low surrogates, including one cut by maxLength', () => {
+        expect(sanitizePlainTextInput(`YUZU PICANTE 70 ${LOW_HALF_OF_CHILI}🌶`, { multiline: true })).toBe('YUZU PICANTE 70 🌶');
+        expect(sanitizePlainTextInput('ab🌶', { maxLength: 3 })).toBe('ab');
+    });
+});
