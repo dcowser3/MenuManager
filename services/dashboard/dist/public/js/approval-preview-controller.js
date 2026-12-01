@@ -1,22 +1,15 @@
 (function (global) {
-    const redlinePreview = global.MenuRedlinePreview;
+    const redlinePreview = global.MenuRedlinePreview ||
+        (typeof require === 'function' ? require('./redline-preview') : null);
+    const liveRedlinePreview = global.MenuLiveRedlinePreview ||
+        (typeof require === 'function' ? require('./live-redline-preview') : null);
 
-    if (!redlinePreview) {
-        throw new Error('MenuRedlinePreview must be loaded before approval-preview-controller.js');
-    }
-
-    function nowMs() {
-        return global.performance && typeof global.performance.now === 'function'
-            ? global.performance.now()
-            : Date.now();
+    if (!redlinePreview || !liveRedlinePreview) {
+        throw new Error('MenuRedlinePreview and MenuLiveRedlinePreview must be loaded before approval-preview-controller.js');
     }
 
     function roundTiming(value) {
         return Math.round(value * 10) / 10;
-    }
-
-    function hasOwn(obj, key) {
-        return Object.prototype.hasOwnProperty.call(obj, key);
     }
 
     const DRAFT_KEY_PREFIX = 'menumanager.approvalDraft.v1:';
@@ -111,21 +104,9 @@
         const baselineOriginalHtml = canonicalBaseline.originalHtml || displayBaselineHtml || '';
         const baselineEditorHtml = canonicalBaseline.editorHtml ||
             redlinePreview.buildEditableHtmlFromBaseline(displayBaselineHtml, baselineFixedText);
-        const canUseWorker = hasImportedAnnotations && typeof global.Worker === 'function';
-        const workerUrl = settings.workerUrl || '/js/approval-preview-worker.js?v=20260609-structural-line-match';
-
-        let worker = null;
-        let previewUpdateTimer = null;
-        let lastRenderedEditorText = baselineFixedText;
-        let lastRenderedEditorHtml = '';
+        const workerUrl = settings.workerUrl || '/js/live-redline-preview-worker.js?v=20261201-shared-live-preview';
         let editorHasUserInput = false;
-        let previewIsStale = false;
-        let lastRenderedHtml = '';
-        let latestRevision = 0;
-        let nextRequestId = 0;
-        let activeRequest = null;
-        let queuedRequest = null;
-        let destroyed = false;
+        let livePreview = null;
 
         function showAlert(message, type) {
             if (!alertBox) return;
@@ -144,13 +125,11 @@
         }
 
         function markPreviewStale() {
-            previewIsStale = true;
             setLoading(true);
             setPreviewStatus('Live changes: updating preview...');
         }
 
         function markPreviewFresh(rendered) {
-            previewIsStale = false;
             setLoading(false);
             if (rendered) {
                 setPreviewStatus(`Live changes: ${rendered.insertions} insertions, ${rendered.deletions} deletions`);
@@ -260,297 +239,24 @@
             console.table({ [label]: rounded });
         }
 
-        function renderPreviewOnMainThread(revisedText, revisedHtml, scheduleTimings) {
-            const renderStart = nowMs();
-            const resolveEnd = nowMs();
-            const rendered = redlinePreview.renderPersistentPreview(
-                baselineOriginalText,
-                revisedText,
-                {
-                    baselineHtml: baselineOriginalHtml || '',
-                    revisedHtml,
-                }
-            );
-            const renderEnd = nowMs();
-            logPreviewTiming('approval-preview-main', {
-                ...(scheduleTimings || {}),
-                resolveMs: resolveEnd - renderStart,
-                renderMs: renderEnd - resolveEnd,
-                totalRenderMs: renderEnd - renderStart,
-            });
-            return rendered;
-        }
-
-        function applyRenderedPreview(rendered, revisedText, revisedHtml) {
-            lastRenderedHtml = rendered.html;
-            lastRenderedEditorText = revisedText;
-            lastRenderedEditorHtml = revisedHtml || '';
-            preview.innerHTML = rendered.html;
-            markPreviewFresh(rendered);
-        }
-
-        function settleRequest(request, error, rendered) {
-            const waiters = request && Array.isArray(request.waiters) ? request.waiters : [];
-            request.waiters = [];
-            waiters.forEach((waiter) => {
-                if (error) {
-                    waiter.reject(error);
-                } else {
-                    waiter.resolve(rendered);
-                }
-            });
-        }
-
-        function clearActiveTimeout() {
-            if (activeRequest && activeRequest.timeoutId) {
-                clearTimeout(activeRequest.timeoutId);
-                activeRequest.timeoutId = null;
-            }
-        }
-
-        function startQueuedRequest() {
-            if (!queuedRequest || activeRequest || destroyed) return;
-            const request = queuedRequest;
-            queuedRequest = null;
-            startRenderRequest(request);
-        }
-
-        function resetWorker() {
-            if (worker && typeof worker.terminate === 'function') {
-                worker.terminate();
-            }
-            worker = null;
-            if (canUseWorker && !destroyed) {
-                worker = createWorker();
-            }
-        }
-
-        function handleRenderFailure(request, error) {
-            if (activeRequest === request) {
-                clearActiveTimeout();
-                activeRequest = null;
-            }
-
-            settleRequest(request, error);
-
-            if (queuedRequest) {
-                startQueuedRequest();
-                return;
-            }
-
-            setLoading(false);
-            setPreviewStatus(`Live changes: preview error - ${error.message || 'unable to render'}`);
-        }
-
-        function handleRenderedRequest(request, data) {
-            if (activeRequest !== request) return;
-            clearActiveTimeout();
-            activeRequest = null;
-
-            const rendered = {
-                html: data.html || '',
-                insertions: data.insertions || 0,
-                deletions: data.deletions || 0,
-            };
-
-            if (!request.superseded && request.revision === latestRevision) {
-                applyRenderedPreview(rendered, data.revisedText || request.revisedText, data.revisedHtml || request.revisedHtml || '');
-                logPreviewTiming(data.source || 'approval-preview-worker', {
-                    ...(request.scheduleTimings || {}),
-                    workerMs: data.durationMs || 0,
-                });
-                settleRequest(request, null, rendered);
-            } else if (queuedRequest) {
-                queuedRequest.waiters = request.waiters.concat(queuedRequest.waiters || []);
-                request.waiters = [];
-            } else {
-                settleRequest(request, null, { ...rendered, stale: true });
-            }
-
-            startQueuedRequest();
-        }
-
-        function createWorker() {
-            let nextWorker = null;
-            try {
-                nextWorker = new global.Worker(workerUrl);
-            } catch (error) {
-                if (global.console && console.warn) {
-                    console.warn('Approval preview worker unavailable; falling back to main-thread preview.', error);
-                }
-                return null;
-            }
-
-            nextWorker.onmessage = function (event) {
-                const data = event.data || {};
-                if (!activeRequest || data.requestId !== activeRequest.requestId) {
-                    return;
-                }
-
-                const request = activeRequest;
-                if (data.type === 'error') {
-                    handleRenderFailure(request, new Error(data.message || 'Preview render failed'));
-                    return;
-                }
-                if (data.type !== 'rendered') return;
-
-                handleRenderedRequest(request, data);
-            };
-
-            nextWorker.onerror = function (event) {
-                if (!activeRequest) return;
-                const message = event && event.message ? event.message : 'Preview worker failed';
-                handleRenderFailure(activeRequest, new Error(message));
-            };
-
-            return nextWorker;
-        }
-
-        function buildRenderRequest(options) {
-            const opts = options || {};
-            const extractStart = nowMs();
-            const revisedText = hasOwn(opts, 'revisedText') ? String(opts.revisedText || '') : getEditorText();
-            const extractEnd = nowMs();
-            // Always send the editor HTML. The preview styles accepted and
-            // inserted text from it; without it every edited word renders
-            // unbolded. This used to be skipped above 2,400 characters, which
-            // dropped bold on any edit in a long menu. Building the revised
-            // style index costs a few ms on a 3,500-character menu.
-            const htmlStart = nowMs();
-            const revisedHtml = hasOwn(opts, 'revisedHtml')
-                ? String(opts.revisedHtml || '')
-                : getEditorHtml();
-            const htmlEnd = nowMs();
-
-            return {
-                requestId: ++nextRequestId,
-                revision: latestRevision,
-                revisedText,
-                revisedHtml,
-                forceRender: !!opts.forceRender,
-                waiters: [],
-                superseded: false,
-                timeoutId: null,
-                scheduleTimings: {
-                    extractTextMs: extractEnd - extractStart,
-                    getHtmlMs: htmlEnd - htmlStart,
-                    revisedChars: revisedText.length,
-                    richHtmlChars: revisedHtml.length,
-                },
-            };
-        }
-
-        function startRenderRequest(request) {
-            if (destroyed) {
-                settleRequest(request, new Error('Approval preview controller was destroyed'));
-                return;
-            }
-
-            activeRequest = request;
-
-            if (!worker) {
-                setTimeout(() => {
-                    if (activeRequest !== request) return;
-                    try {
-                        const rendered = renderPreviewOnMainThread(
-                            request.revisedText,
-                            request.revisedHtml,
-                            request.scheduleTimings
-                        );
-                        handleRenderedRequest(request, {
-                            type: 'rendered',
-                            requestId: request.requestId,
-                            html: rendered.html,
-                            insertions: rendered.insertions,
-                            deletions: rendered.deletions,
-                            revisedText: request.revisedText,
-                            revisedHtml: request.revisedHtml,
-                            durationMs: 0,
-                            source: 'approval-preview-main',
-                        });
-                    } catch (error) {
-                        handleRenderFailure(request, error);
-                    }
-                }, 0);
-                return;
-            }
-
-            request.timeoutId = setTimeout(() => {
-                if (activeRequest !== request) return;
-                const error = new Error('Preview render timed out; keep editing while the preview retries.');
-                resetWorker();
-                handleRenderFailure(request, error);
-            }, workerTimeoutMs);
-
-            worker.postMessage({
-                type: 'render',
-                requestId: request.requestId,
-                baselineText,
-                baselinePreviewText,
-                baselineAnnotations,
-                baselineHtml: baselineOriginalHtml || displayBaselineHtml || '',
-                baselineOriginalText,
-                baselineOriginalHtml,
-                annotationMap,
-                revisedText: request.revisedText,
-                revisedHtml: request.revisedHtml,
-            });
-        }
-
-        function enqueueRenderRequest(request) {
-            if (activeRequest) {
-                activeRequest.superseded = true;
-                request.waiters = activeRequest.waiters.concat(request.waiters || []);
-                activeRequest.waiters = [];
-
-                if (queuedRequest) {
-                    request.waiters = queuedRequest.waiters.concat(request.waiters || []);
-                }
-                queuedRequest = request;
-                return;
-            }
-
-            if (queuedRequest) {
-                request.waiters = queuedRequest.waiters.concat(request.waiters || []);
-            }
-            queuedRequest = request;
-            startQueuedRequest();
+        function lastRendered() {
+            return livePreview.getLastRendered();
         }
 
         function renderLatestPreview(options) {
-            const request = buildRenderRequest(options);
-
-            if (!request.forceRender &&
-                request.revisedText === lastRenderedEditorText &&
-                request.revisedHtml === lastRenderedEditorHtml) {
-                markPreviewFresh();
-                return Promise.resolve({ unchanged: true });
-            }
-
-            return new Promise((resolve, reject) => {
-                request.waiters.push({ resolve, reject });
-                enqueueRenderRequest(request);
+            return livePreview.render(options).then((rendered) => {
+                if (rendered && rendered.unchanged) markPreviewFresh();
+                return rendered;
             });
         }
 
         function schedulePreviewUpdate(options) {
-            const opts = options || {};
             editorHasUserInput = true;
-            previewIsStale = true;
-            latestRevision++;
-            markPreviewStale();
-
-            clearTimeout(previewUpdateTimer);
-            const delay = opts.immediate ? 0 : debounceMs;
-            previewUpdateTimer = setTimeout(() => {
-                renderLatestPreview().catch((error) => {
-                    setLoading(false);
-                    setPreviewStatus(`Live changes: preview error - ${error.message}`);
-                });
-            }, delay);
+            livePreview.schedule(options);
         }
 
         function buildSubmissionPreviewHtml() {
+            const lastRenderedHtml = lastRendered().html;
             if (!lastRenderedHtml) {
                 return displayBaselineHtml || '';
             }
@@ -566,7 +272,7 @@
 
             try {
                 const menuContentText = getEditorText();
-                if (previewIsStale || lastRenderedEditorText !== menuContentText) {
+                if (livePreview.isStale() || lastRendered().revisedText !== menuContentText) {
                     submitBtn.textContent = 'Refreshing preview...';
                     await renderLatestPreview({ revisedText: menuContentText, forceRender: true });
                 }
@@ -607,53 +313,41 @@
             }
         }
 
-        function cancelActiveAndQueued() {
-            if (queuedRequest) {
-                settleRequest(queuedRequest, null, { stale: true });
-                queuedRequest = null;
-            }
-            if (activeRequest) {
-                activeRequest.superseded = true;
-                clearActiveTimeout();
-                settleRequest(activeRequest, null, { stale: true });
-                activeRequest = null;
-            }
-        }
-
         function restoreOriginal() {
             editor.innerHTML = baselineEditorHtml;
             editorHasUserInput = false;
-            previewIsStale = false;
-            clearTimeout(previewUpdateTimer);
-            cancelActiveAndQueued();
-            lastRenderedHtml = '';
-            lastRenderedEditorText = baselineFixedText;
-            lastRenderedEditorHtml = '';
-            const rendered = renderPreviewOnMainThread(
-                baselineFixedText,
-                baselineEditorHtml,
-                null
-            );
-            lastRenderedHtml = rendered.html;
-            lastRenderedEditorHtml = baselineEditorHtml;
-            preview.innerHTML = rendered.html;
-            markPreviewFresh(rendered);
+            livePreview.renderNow({ revisedText: baselineFixedText, revisedHtml: baselineEditorHtml });
             clearStoredDraft(); // Explicit revert — the recovered session is no longer wanted.
             editor.focus();
             showAlert('Editor reset to the submitted menu text.', 'success');
         }
 
-        worker = canUseWorker ? createWorker() : null;
+        // The preview pipeline (debounce, worker, latest-render-wins, always
+        // sending editor HTML) is shared with the submission form.
+        livePreview = liveRedlinePreview.createLiveRedlinePreview({
+            getBaseline: () => ({ text: baselineOriginalText, html: baselineOriginalHtml || '' }),
+            getRevised: () => ({ text: getEditorText(), html: getEditorHtml() }),
+            onStale: markPreviewStale,
+            onRendered: (rendered) => {
+                preview.innerHTML = rendered.html;
+                markPreviewFresh(rendered);
+            },
+            onError: (error) => {
+                setLoading(false);
+                setPreviewStatus(`Live changes: preview error - ${error.message || 'unable to render'}`);
+            },
+            onTiming: logPreviewTiming,
+            debounceMs,
+            // Imported-redline menus are the heavy case; render those off the main thread.
+            workerUrl: hasImportedAnnotations ? workerUrl : null,
+            workerTimeoutMs,
+        });
+
         editor.innerHTML = baselineEditorHtml;
         const restoredDraft = restoreDraftIfAvailable();
-        const initialEditorText = restoredDraft ? getEditorText() : baselineFixedText;
-        const initialEditorHtml = restoredDraft ? getEditorHtml() : baselineEditorHtml;
-        const initialRendered = renderPreviewOnMainThread(
-            initialEditorText,
-            initialEditorHtml,
-            null
-        );
-        applyRenderedPreview(initialRendered, initialEditorText, initialEditorHtml);
+        livePreview.renderNow(restoredDraft
+            ? { revisedText: getEditorText(), revisedHtml: getEditorHtml() }
+            : { revisedText: baselineFixedText, revisedHtml: baselineEditorHtml });
 
         if (restoredDraft) {
             editorHasUserInput = true;
@@ -688,12 +382,7 @@
             schedulePreviewUpdate,
             renderLatestPreview,
             getDebugState() {
-                return {
-                    activeRequestId: activeRequest ? activeRequest.requestId : null,
-                    queuedRequestId: queuedRequest ? queuedRequest.requestId : null,
-                    previewIsStale,
-                    latestRevision,
-                };
+                return livePreview.getDebugState();
             },
             saveDraftNow,
             clearStoredDraft,
@@ -703,10 +392,7 @@
                 if (typeof global.removeEventListener === 'function') {
                     global.removeEventListener('beforeunload', flushDraftOnExit);
                 }
-                clearTimeout(previewUpdateTimer);
-                cancelActiveAndQueued();
-                if (worker) worker.terminate();
-                worker = null;
+                livePreview.destroy();
             },
         };
     }

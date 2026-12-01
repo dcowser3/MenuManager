@@ -198,10 +198,13 @@ describe('approval preview controller worker queue', () => {
         });
         const message = worker.messages[0];
 
-        expect(message.baselineOriginalText).toBe('ALPHA 12');
-        expect(message.baselineOriginalHtml).toContain('ALPHA 12');
+        // The worker renders original -> current. It gets the canonical original
+        // (imported deletions kept, insertions dropped), never the preview text
+        // with both sides of the imported redline.
+        expect(message.baseText).toBe('ALPHA 12');
+        expect(message.baseHtml).toContain('ALPHA 12');
+        expect(message.baseHtml).not.toContain('13');
         expect(message).not.toHaveProperty('baselineResolverText');
-        expect(message).toHaveProperty('baselinePreviewText', 'ALPHA 1213');
 
         worker.respond(message, { html: '<p>canonical</p>' });
         await expect(render).resolves.toMatchObject({ html: '<p>canonical</p>' });

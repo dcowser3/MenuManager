@@ -201,7 +201,7 @@ describe('Browser Approval Editor Workflow (local, mocked externals)', () => {
             'utf8'
         );
         const worker = actualFs.readFileSync(
-            path.join(__dirname, '..', 'public', 'js', 'approval-preview-worker.js'),
+            path.join(__dirname, '..', 'public', 'js', 'live-redline-preview-worker.js'),
             'utf8'
         );
 
@@ -211,17 +211,23 @@ describe('Browser Approval Editor Workflow (local, mocked externals)', () => {
         expect(template).toContain('Updating Preview');
         expect(template).toContain('createApprovalPreviewController');
         expect(template).not.toContain('refreshPreviewBtn');
-        expect(controller).toContain('new global.Worker');
-        expect(controller).toContain('approval-preview-worker.js');
-        // forceRichPreview was removed: the controller now always sends the
-        // editor HTML, so Cmd-B needs no special flag to reach the preview.
+        // The debounce / worker / latest-render-wins pipeline lives in the shared
+        // live-redline-preview module, which the submission form also uses.
+        const livePreview = actualFs.readFileSync(
+            path.join(__dirname, '..', 'public', 'js', 'live-redline-preview.js'),
+            'utf8'
+        );
+        expect(template).toContain('/js/live-redline-preview.js');
+        expect(controller).toContain('createLiveRedlinePreview');
+        expect(controller).toContain('live-redline-preview-worker.js');
         expect(controller).toContain('getEditorHtml()');
-        expect(controller).toContain('queuedRequest');
-        expect(controller).toContain('workerTimeoutMs');
-        expect(controller).toContain('superseded');
         expect(controller).toContain('buildAnnotationMapFromParagraphAnnotations');
         expect(controller).toContain('buildAnnotationMapFromHtml');
-        expect(worker).toContain("importScripts('/js/diff-core.js', '/js/redline-preview.js')");
-        expect(worker).toContain('renderPersistentPreview');
+        expect(livePreview).toContain('new global.Worker');
+        expect(livePreview).toContain('queuedRequest');
+        expect(livePreview).toContain('workerTimeoutMs');
+        expect(livePreview).toContain('superseded');
+        expect(worker).toContain("importScripts('/js/diff-core.js', '/js/redline-preview.js', '/js/live-redline-preview.js')");
+        expect(worker).toContain('renderLivePreview');
     });
 });
