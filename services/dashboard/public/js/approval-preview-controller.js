@@ -90,9 +90,6 @@
         const workerTimeoutMs = Number.isFinite(settings.workerTimeoutMs)
             ? settings.workerTimeoutMs
             : 6000;
-        const richPreviewTextLimit = Number.isFinite(settings.richPreviewTextLimit)
-            ? settings.richPreviewTextLimit
-            : 2400;
         const hasImportedAnnotations = baselineAnnotations.some((row) => Array.isArray(row) && row.length);
         const annotationMap = Array.isArray(baselineAnnotations) && baselineAnnotations.length
             ? redlinePreview.buildAnnotationMapFromParagraphAnnotations(baselinePreviewText, baselineAnnotations)
@@ -121,7 +118,6 @@
         let previewUpdateTimer = null;
         let lastRenderedEditorText = baselineFixedText;
         let lastRenderedEditorHtml = '';
-        let pendingRichPreview = false;
         let editorHasUserInput = false;
         let previewIsStale = false;
         let lastRenderedHtml = '';
@@ -415,17 +411,16 @@
             const extractStart = nowMs();
             const revisedText = hasOwn(opts, 'revisedText') ? String(opts.revisedText || '') : getEditorText();
             const extractEnd = nowMs();
-            const shouldIncludeRichHtml = pendingRichPreview ||
-                !!opts.forceRichPreview ||
-                revisedText === lastRenderedEditorText ||
-                revisedText.length <= richPreviewTextLimit;
+            // Always send the editor HTML. The preview styles accepted and
+            // inserted text from it; without it every edited word renders
+            // unbolded. This used to be skipped above 2,400 characters, which
+            // dropped bold on any edit in a long menu. Building the revised
+            // style index costs a few ms on a 3,500-character menu.
             const htmlStart = nowMs();
             const revisedHtml = hasOwn(opts, 'revisedHtml')
                 ? String(opts.revisedHtml || '')
-                : (shouldIncludeRichHtml ? getEditorHtml() : '');
+                : getEditorHtml();
             const htmlEnd = nowMs();
-
-            pendingRichPreview = false;
 
             return {
                 requestId: ++nextRequestId,
@@ -541,7 +536,6 @@
         function schedulePreviewUpdate(options) {
             const opts = options || {};
             editorHasUserInput = true;
-            pendingRichPreview = pendingRichPreview || !!opts.forceRichPreview;
             previewIsStale = true;
             latestRevision++;
             markPreviewStale();
@@ -629,7 +623,6 @@
         function restoreOriginal() {
             editor.innerHTML = baselineEditorHtml;
             editorHasUserInput = false;
-            pendingRichPreview = false;
             previewIsStale = false;
             clearTimeout(previewUpdateTimer);
             cancelActiveAndQueued();
@@ -685,7 +678,7 @@
         editor.addEventListener('keydown', (event) => {
             const key = String(event.key || '').toLowerCase();
             if ((event.metaKey || event.ctrlKey) && key === 'b') {
-                setTimeout(() => schedulePreviewUpdate({ forceRichPreview: true }), 0);
+                setTimeout(() => schedulePreviewUpdate(), 0);
             }
         });
         restoreBtn.addEventListener('click', restoreOriginal);
