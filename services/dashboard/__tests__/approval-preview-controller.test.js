@@ -146,6 +146,25 @@ describe('approval preview controller worker queue', () => {
         expect(loading.hidden).toBe(true);
     });
 
+    test('sends the editor HTML for long menus so edited words keep their bold', () => {
+        const { controller, editor } = createController();
+        const worker = FakeWorker.instances[0];
+        const filler = Array.from({ length: 120 }, (_, i) => `dish ${i}, citrus, herbs, olive oil 18`);
+        const lines = ['Toasted Marshmellow 20', ...filler];
+        setEditorLines(editor, lines);
+        editor.innerHTML = editor.innerHTML.replace(
+            '<p>Toasted Marshmellow 20</p>',
+            '<p><strong>Toasted Marshmellow</strong> 20</p>'
+        );
+        editor.children = lines.map((line) => ({ innerText: line }));
+        expect(lines.join('\n').length).toBeGreaterThan(2400);
+
+        controller.renderLatestPreview({ forceRender: true });
+
+        expect(worker.messages).toHaveLength(1);
+        expect(worker.messages[0].revisedHtml).toContain('<strong>Toasted Marshmellow</strong>');
+    });
+
     test('ignores worker responses for stale request ids', async () => {
         const { controller, preview } = createController();
         const worker = FakeWorker.instances[0];

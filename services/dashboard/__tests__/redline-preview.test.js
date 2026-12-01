@@ -1237,4 +1237,35 @@ describe('redline preview helpers', () => {
         expect(rendered.html).not.toContain('<span class="persistent-del">Chilaquiles</span>');
         expect(rendered.html).not.toContain('<span class="persistent-ins">Steak</span>');
     });
+
+    // Approval form-1795825662884: adding "w" to a bold "Toasted Marshmello"
+    // dropped the bold in the live preview.
+    describe('bold on an edited word', () => {
+        const baselineHtml = '<p><strong>Toasted Marshmello</strong> 20</p><p>tito\'s vodka, coffee bitters</p>';
+        const baseText = "Toasted Marshmello 20\ntito's vodka, coffee bitters";
+        const revisedText = baseText.replace('Marshmello', 'Marshmellow');
+
+        test('keeps the editor bold on the inserted word', () => {
+            const rendered = redlinePreview.renderPersistentPreview(baseText, revisedText, {
+                baselineHtml,
+                revisedHtml: baselineHtml.replace('Marshmello', 'Marshmellow'),
+            });
+            expect(rendered.html).toContain('<span class="persistent-ins"><strong>Marshmellow</strong></span>');
+        });
+
+        test('renders inserted text plain when no editor HTML is passed', () => {
+            // Without editor HTML the renderer has no record of the new word's
+            // formatting, which is why the approval controller must always send it.
+            const rendered = redlinePreview.renderPersistentPreview(baseText, revisedText, { baselineHtml });
+            expect(rendered.html).toContain('<span class="persistent-ins">Marshmellow</span>');
+        });
+
+        test('editor HTML decides the inserted word formatting when the reviewer unbolds it', () => {
+            const rendered = redlinePreview.renderPersistentPreview(baseText, revisedText, {
+                baselineHtml,
+                revisedHtml: '<p><strong>Toasted</strong> Marshmellow 20</p><p>tito\'s vodka, coffee bitters</p>',
+            });
+            expect(rendered.html).toContain('<span class="persistent-ins">Marshmellow</span>');
+        });
+    });
 });

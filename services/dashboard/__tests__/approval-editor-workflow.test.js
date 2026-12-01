@@ -213,7 +213,9 @@ describe('Browser Approval Editor Workflow (local, mocked externals)', () => {
         expect(template).not.toContain('refreshPreviewBtn');
         expect(controller).toContain('new global.Worker');
         expect(controller).toContain('approval-preview-worker.js');
-        expect(controller).toContain('forceRichPreview');
+        // forceRichPreview was removed: the controller now always sends the
+        // editor HTML, so Cmd-B needs no special flag to reach the preview.
+        expect(controller).toContain('getEditorHtml()');
         expect(controller).toContain('queuedRequest');
         expect(controller).toContain('workerTimeoutMs');
         expect(controller).toContain('superseded');
