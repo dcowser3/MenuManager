@@ -29,6 +29,8 @@ type SubmissionWorkflowDeps = {
     AI_REVIEW_SUBMIT_TIMEOUT_MS: number;
     AI_REVIEW_SEED?: number;
     CLICKUP_TASK_CREATE_TIMEOUT_MS: number;
+    // How long to wait for the db service to save a new submission. Default 30 s.
+    SUBMISSION_CREATE_TIMEOUT_MS?: number;
     getTempUploadsDir: () => string;
     getSubmissionDocumentDir: (projectName: string, property: string, submissionId: string) => string;
     getPropertyCatalogFromDb: () => Promise<any[]>;
@@ -335,6 +337,30 @@ export function createSubmissionWorkflowHandlers(deps: SubmissionWorkflowDeps) {
                 message: `AI review failed for "${input.projectName}". Submission moved to manual review.`,
                 details: { error: aiError.message },
             });
+        }
+    };
+
+    // Saves the submission row. A save that times out may still have landed in the
+    // db; failing there left a saved menu with no ClickUp task, email or review.
+    // So when no response came back, look the row up before calling it a failure.
+    const createSubmissionRecord = async (submissionId: string, payload: Record<string, unknown>) => {
+        try {
+            return await deps.axios.post(`${deps.DB_SERVICE_URL}/submissions`, payload, {
+                timeout: deps.SUBMISSION_CREATE_TIMEOUT_MS ?? 30000,
+            });
+        } catch (createError: any) {
+            if (createError?.response || !createError?.isAxiosError) throw createError;
+            try {
+                const existing = await deps.axios.get(`${deps.DB_SERVICE_URL}/submissions/${encodeURIComponent(submissionId)}`);
+                const row = existing?.data;
+                if (row && (row.id === submissionId || row.legacy_id === submissionId)) {
+                    console.warn(`Submission ${submissionId} was saved although the save call failed (${createError.message}); continuing.`);
+                    return existing;
+                }
+            } catch (lookupError: any) {
+                console.error(`Could not confirm whether ${submissionId} was saved:`, lookupError?.message || lookupError);
+            }
+            throw createError;
         }
     };
 
@@ -812,7 +838,7 @@ export function createSubmissionWorkflowHandlers(deps: SubmissionWorkflowDeps) {
                 form_attempt_id: formAttemptId,
             };
 
-            const createResponse = await deps.axios.post(`${deps.DB_SERVICE_URL}/submissions`, submissionRecordPayload);
+            const createResponse = await createSubmissionRecord(submissionId, submissionRecordPayload);
 
             console.log(`✓ Submission created in database: ${submissionId}`);
 

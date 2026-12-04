@@ -252,6 +252,32 @@ function createSubmissionWorkflowHandlers(deps) {
             });
         }
     };
+    // Saves the submission row. A save that times out may still have landed in the
+    // db; failing there left a saved menu with no ClickUp task, email or review.
+    // So when no response came back, look the row up before calling it a failure.
+    const createSubmissionRecord = async (submissionId, payload) => {
+        try {
+            return await deps.axios.post(`${deps.DB_SERVICE_URL}/submissions`, payload, {
+                timeout: deps.SUBMISSION_CREATE_TIMEOUT_MS ?? 30000,
+            });
+        }
+        catch (createError) {
+            if (createError?.response || !createError?.isAxiosError)
+                throw createError;
+            try {
+                const existing = await deps.axios.get(`${deps.DB_SERVICE_URL}/submissions/${encodeURIComponent(submissionId)}`);
+                const row = existing?.data;
+                if (row && (row.id === submissionId || row.legacy_id === submissionId)) {
+                    console.warn(`Submission ${submissionId} was saved although the save call failed (${createError.message}); continuing.`);
+                    return existing;
+                }
+            }
+            catch (lookupError) {
+                console.error(`Could not confirm whether ${submissionId} was saved:`, lookupError?.message || lookupError);
+            }
+            throw createError;
+        }
+    };
     const uploadMenuImage = async (req, res) => {
         try {
             if (!req.file) {
@@ -644,7 +670,7 @@ function createSubmissionWorkflowHandlers(deps) {
                 chef_persistent_diff: chefPersistentDiff ? JSON.stringify(chefPersistentDiff) : null,
                 form_attempt_id: formAttemptId,
             };
-            const createResponse = await deps.axios.post(`${deps.DB_SERVICE_URL}/submissions`, submissionRecordPayload);
+            const createResponse = await createSubmissionRecord(submissionId, submissionRecordPayload);
             console.log(`✓ Submission created in database: ${submissionId}`);
             // Email the submitter and each approver a copy of the submitted document.
             // Fire-and-forget: a mail failure must never fail the submission itself.
