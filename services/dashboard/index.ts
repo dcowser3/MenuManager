@@ -1674,7 +1674,11 @@ app.post('/api/submissions/:submissionId/retry-clickup', async (req, res) => {
         });
 
         try {
-            const clickupResponse = await internalApi.post(`${CLICKUP_SERVICE_URL}/create-task`, clickupPayload);
+            const clickupResponse = await internalApi.post(
+                `${CLICKUP_SERVICE_URL}/create-task`,
+                clickupPayload,
+                { timeout: CLICKUP_TASK_CREATE_TIMEOUT_MS }
+            );
             const clickupData = clickupResponse.data || {};
             const taskId = clickupData.taskId;
             const completedRawPayload = mergeClickUpHandoffMetadata(retryRawPayload, {
